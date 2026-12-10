@@ -63,7 +63,7 @@ GODOT_NAV_LINES = {
     "About", "Getting started", "Manual", "Engine details", "Community",
     "Class reference",
 }
-GODOT_BREADCRUMB_PREFIX = " * Godot Engine 4.7 documentation in English"
+GODOT_BREADCRUMB_RE = re.compile(r"^\* Godot Engine \d+\.\d+ documentation in English\s*$")
 GODOT_H1_SUFFIX_RE = re.compile(r"^#\s.* — Godot Engine \(stable\) documentation in English\s*$")
 HEADING_RE = re.compile(r"^ {0,3}#{1,3} \S")
 
@@ -255,7 +255,7 @@ def strip_godot_scaffolding(lines):
 
         if stripped in GODOT_NAV_LINES:
             drop("nav")
-        elif stripped.startswith(GODOT_BREADCRUMB_PREFIX):
+        elif GODOT_BREADCRUMB_RE.match(stripped):
             drop("breadcrumb")
             drop_breadcrumb = True
         elif stripped == "Copy to clipboard":
@@ -492,8 +492,12 @@ def main():
             media_name = None  # legacy 5.2 layout: blender_manual_epub.zip, media/
         pkg_name = Path(args.out).stem + ".zip" if args.out else None
         fetch_blender(args.epub, raw, pkg_name=pkg_name, media_name=media_name)
-    else:  # godot: normalize-only
-        raw = DOCS / "godot" / "godot_docs_stable_47.md"
+    else:  # godot: normalize-only the newest versioned corpus on disk
+        candidates = [p for p in (DOCS / "godot").glob("godot_docs_stable_*.md")
+                      if re.fullmatch(r"godot_docs_stable_\d+", p.stem)]
+        if not candidates:
+            sys.exit("no godot_docs_stable_<NN>.md corpus in docs/godot — crawl it first")
+        raw = max(candidates, key=lambda p: int(p.stem.rsplit("_", 1)[1]))
 
     if args.corpus != "blender" and not args.dry_run:
         clean = raw.with_name(raw.stem + "_clean.md")

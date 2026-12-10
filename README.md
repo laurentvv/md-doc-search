@@ -10,7 +10,7 @@ A small dependency-light Rust binary that answers *precise* technical queries (`
 
 ## The problem it solves
 
-LLM coding agents hallucinate APIs, and web documentation makes it worse: search results blend every version ever published. When your agent writes code against **Blender 5.3**, **Blender 5.2 LTS** or **Godot 4.7**, it needs *that* version's docs — not a blend of 2022 Stack Overflow answers.
+LLM coding agents hallucinate APIs, and web documentation makes it worse: search results blend every version ever published. When your agent writes code against **Blender 5.3**, **Blender 5.2 LTS** or **Godot 4.8**, it needs *that* version's docs — not a blend of 2022 Stack Overflow answers.
 
 `md-doc-search` turns a documentation snapshot into a deterministic, citation-friendly lookup tool your agent can call from a shell:
 
@@ -31,6 +31,7 @@ Real-world corpora we run daily through this exact binary:
 |---|---|---|---|
 | Blender 5.3 manual | 11 MB | full manual, 3 186 referenced screenshots | ~57 ms |
 | Blender 5.2 LTS manual | 10.5 MB | full manual, 3 118 referenced screenshots | ~70 ms |
+| Godot 4.8 stable docs | 9.4 MB | 1 636 pages (class reference + tutorials), nav-free crawl | ~50 ms |
 | Godot 4.7 stable docs | 10.7 MB | 1 076 class pages + 392 tutorials | ~40 ms |
 | Roblox Creator docs | 22 MB | 2 280 guide pages via official llms.txt | ~95 ms |
 | Roblox Engine API reference | 11.6 MB | 1 194 class pages | ~55 ms |
@@ -132,12 +133,12 @@ The intended deployment is a tiny agent *skill* per corpus: a `SKILL.md` that ha
 ```markdown
 ---
 name: godot-doc-search
-description: Search the local Godot 4.7 docs. Use whenever a Godot feature,
+description: Search the local Godot 4.8 docs. Use whenever a Godot feature,
   class, method, signal, node or GDScript question comes up.
 ---
 # Godot Doc Search
 "C:/GIT/md-doc-search/target/release/md-doc-search.exe" \
-  "C:/GIT/md-doc-search/docs/godot/godot_docs_stable_47_clean.md" \
+  "C:/GIT/md-doc-search/docs/godot/godot_docs_stable_48_clean.md" \
   "<english keywords>" --max-tokens 800
 
 Exit codes: 0 = results (read them), 1 = no match (retry with more precise
@@ -204,9 +205,9 @@ Use **[crawl4ai-mcp-llm](https://github.com/laurentvv/crawl4ai-mcp-llm)**, an MC
   }
   ```
 - **Workflow**:
-  1. Instruct your agent to crawl the targeted version tree (e.g. `https://docs.godotengine.org/en/4.7/` or `https://docs.ansible.com/`).
+  1. Instruct your agent to crawl the targeted version tree (e.g. `https://docs.godotengine.org/en/4.8/` or `https://docs.ansible.com/`).
   2. `crawl4ai-mcp-llm` extracts high-quality Markdown, traverses documentation links, and prepends canonical URLs (`> Source: <url>`).
-  3. Concatenate the output into a single version-pinned Markdown file (`godot_docs_stable_47.md`).
+  3. Concatenate the output into a single version-pinned Markdown file (`godot_docs_stable_48.md`).
   4. Normalize the result: `python scripts/fetch_docs.py godot` — repairs fences broken by crawler truncation and strips the per-page navigation scaffolding (see measured impact in the next section).
 
 #### Method C: Official `llms.txt` Indexes (e.g. Roblox) — *no crawler needed*
@@ -239,7 +240,7 @@ It writes `<name>_clean.md` next to the original (never touches it), refuses to 
 |---|---|---|
 | **Fence healing** (R1) | fences left open by crawler truncation (`[Content truncated due to length]` markers, page starts, `Copy to clipboard` anchors) — a missing closer inverts open/close roles for everything downstream | Godot: 2 truncation points desynchronized 172 000 lines; 1 590 trapped pages freed, headings visible went 7 664 → 16 238 |
 | **Glued-fence repair** (R2) | ```` ``` ```` runs glued mid-line (Roblox table cells, `:```bash` list items) and uncloseable 4-6 backtick openers (` ``````bash `) | Roblox docs: 656 fences repaired, headings visible 958 → 9 065, a tutorial page trapped in a phantom fence released |
-| **Scaffolding strip** (R3) | per-page nav menu, breadcrumb, `Copy to clipboard`, `* * *` separators, `User-contributed notes` footers, duplicate suffixed H1 | Godot: ~87 400 lines removed (34 %), ~9 ms faster queries |
+| **Scaffolding strip** (R3) | per-page nav menu, breadcrumb, `Copy to clipboard`, `* * *` separators, `User-contributed notes` footers, duplicate suffixed H1 | Godot 4.7 (legacy crawl): ~87 400 lines removed (34 %), ~9 ms faster queries; Godot 4.8 (css_selector crawl, nav-free at source): ~35 800 removed (19 %), breadcrumbs extinct |
 
 Manual equivalents (if you process another corpus by hand): strip repeated nav blocks that pollute IDF; convert `# Source: <url>` to `> Source: <url>` blockquotes so links stay citable without creating competing headings. The old "promote `**method**(` to `###`" recipe turned out to be unnecessary for the current Godot 4.7 corpus (methods are already `###` sections; 0 bold signatures found) — check before applying it.
 
