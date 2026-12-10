@@ -493,10 +493,11 @@ def main():
         pkg_name = Path(args.out).stem + ".zip" if args.out else None
         fetch_blender(args.epub, raw, pkg_name=pkg_name, media_name=media_name)
     else:  # godot: normalize-only the newest versioned corpus on disk
-        pinned = sorted((DOCS / "godot").glob("godot_docs_stable_??.md"))
-        if not pinned:
+        candidates = [p for p in (DOCS / "godot").glob("godot_docs_stable_*.md")
+                      if re.fullmatch(r"godot_docs_stable_\d+", p.stem)]
+        if not candidates:
             sys.exit("no godot_docs_stable_<NN>.md corpus in docs/godot — crawl it first")
-        raw = pinned[-1]
+        raw = max(candidates, key=lambda p: int(p.stem.rsplit("_", 1)[1]))
 
     if args.corpus != "blender" and not args.dry_run:
         clean = raw.with_name(raw.stem + "_clean.md")
