@@ -31,6 +31,7 @@ Real-world corpora we run daily through this exact binary:
 |---|---|---|---|
 | Blender 5.3 manual | 11 MB | full manual, 3 186 referenced screenshots | ~57 ms |
 | Blender 5.2 LTS manual | 10.5 MB | full manual, 3 118 referenced screenshots | ~70 ms |
+| Godot 4.8 stable docs | 9.4 MB | 1 636 pages (class reference + tutorials), nav-free crawl | ~50 ms |
 | Godot 4.7 stable docs | 10.7 MB | 1 076 class pages + 392 tutorials | ~40 ms |
 | Roblox Creator docs | 22 MB | 2 280 guide pages via official llms.txt | ~95 ms |
 | Roblox Engine API reference | 11.6 MB | 1 194 class pages | ~55 ms |
@@ -239,7 +240,7 @@ It writes `<name>_clean.md` next to the original (never touches it), refuses to 
 |---|---|---|
 | **Fence healing** (R1) | fences left open by crawler truncation (`[Content truncated due to length]` markers, page starts, `Copy to clipboard` anchors) — a missing closer inverts open/close roles for everything downstream | Godot: 2 truncation points desynchronized 172 000 lines; 1 590 trapped pages freed, headings visible went 7 664 → 16 238 |
 | **Glued-fence repair** (R2) | ```` ``` ```` runs glued mid-line (Roblox table cells, `:```bash` list items) and uncloseable 4-6 backtick openers (` ``````bash `) | Roblox docs: 656 fences repaired, headings visible 958 → 9 065, a tutorial page trapped in a phantom fence released |
-| **Scaffolding strip** (R3) | per-page nav menu, breadcrumb, `Copy to clipboard`, `* * *` separators, `User-contributed notes` footers, duplicate suffixed H1 | Godot: ~87 400 lines removed (34 %), ~9 ms faster queries |
+| **Scaffolding strip** (R3) | per-page nav menu, breadcrumb, `Copy to clipboard`, `* * *` separators, `User-contributed notes` footers, duplicate suffixed H1 | Godot 4.7 (legacy crawl): ~87 400 lines removed (34 %), ~9 ms faster queries; Godot 4.8 (css_selector crawl, nav-free at source): ~35 800 removed (19 %), breadcrumbs extinct |
 
 Manual equivalents (if you process another corpus by hand): strip repeated nav blocks that pollute IDF; convert `# Source: <url>` to `> Source: <url>` blockquotes so links stay citable without creating competing headings. The old "promote `**method**(` to `###`" recipe turned out to be unnecessary for the current Godot 4.7 corpus (methods are already `###` sections; 0 bold signatures found) — check before applying it.
 
