@@ -63,7 +63,7 @@ GODOT_NAV_LINES = {
     "About", "Getting started", "Manual", "Engine details", "Community",
     "Class reference",
 }
-GODOT_BREADCRUMB_PREFIX = " * Godot Engine 4.7 documentation in English"
+GODOT_BREADCRUMB_RE = re.compile(r"^\* Godot Engine \d+\.\d+ documentation in English\s*$")
 GODOT_H1_SUFFIX_RE = re.compile(r"^#\s.* — Godot Engine \(stable\) documentation in English\s*$")
 HEADING_RE = re.compile(r"^ {0,3}#{1,3} \S")
 
@@ -255,7 +255,7 @@ def strip_godot_scaffolding(lines):
 
         if stripped in GODOT_NAV_LINES:
             drop("nav")
-        elif stripped.startswith(GODOT_BREADCRUMB_PREFIX):
+        elif GODOT_BREADCRUMB_RE.match(stripped):
             drop("breadcrumb")
             drop_breadcrumb = True
         elif stripped == "Copy to clipboard":
