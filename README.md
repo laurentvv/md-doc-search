@@ -10,7 +10,7 @@ A small dependency-light Rust binary that answers *precise* technical queries (`
 
 ## The problem it solves
 
-LLM coding agents hallucinate APIs, and web documentation makes it worse: search results blend every version ever published. When your agent writes code against **Blender 5.3**, **Blender 5.2 LTS** or **Godot 4.7**, it needs *that* version's docs — not a blend of 2022 Stack Overflow answers.
+LLM coding agents hallucinate APIs, and web documentation makes it worse: search results blend every version ever published. When your agent writes code against **Blender 5.3**, **Blender 5.2 LTS** or **Godot 4.8**, it needs *that* version's docs — not a blend of 2022 Stack Overflow answers.
 
 `md-doc-search` turns a documentation snapshot into a deterministic, citation-friendly lookup tool your agent can call from a shell:
 
@@ -132,12 +132,12 @@ The intended deployment is a tiny agent *skill* per corpus: a `SKILL.md` that ha
 ```markdown
 ---
 name: godot-doc-search
-description: Search the local Godot 4.7 docs. Use whenever a Godot feature,
+description: Search the local Godot 4.8 docs. Use whenever a Godot feature,
   class, method, signal, node or GDScript question comes up.
 ---
 # Godot Doc Search
 "C:/GIT/md-doc-search/target/release/md-doc-search.exe" \
-  "C:/GIT/md-doc-search/docs/godot/godot_docs_stable_47_clean.md" \
+  "C:/GIT/md-doc-search/docs/godot/godot_docs_stable_48_clean.md" \
   "<english keywords>" --max-tokens 800
 
 Exit codes: 0 = results (read them), 1 = no match (retry with more precise
@@ -204,9 +204,9 @@ Use **[crawl4ai-mcp-llm](https://github.com/laurentvv/crawl4ai-mcp-llm)**, an MC
   }
   ```
 - **Workflow**:
-  1. Instruct your agent to crawl the targeted version tree (e.g. `https://docs.godotengine.org/en/4.7/` or `https://docs.ansible.com/`).
+  1. Instruct your agent to crawl the targeted version tree (e.g. `https://docs.godotengine.org/en/4.8/` or `https://docs.ansible.com/`).
   2. `crawl4ai-mcp-llm` extracts high-quality Markdown, traverses documentation links, and prepends canonical URLs (`> Source: <url>`).
-  3. Concatenate the output into a single version-pinned Markdown file (`godot_docs_stable_47.md`).
+  3. Concatenate the output into a single version-pinned Markdown file (`godot_docs_stable_48.md`).
   4. Normalize the result: `python scripts/fetch_docs.py godot` — repairs fences broken by crawler truncation and strips the per-page navigation scaffolding (see measured impact in the next section).
 
 #### Method C: Official `llms.txt` Indexes (e.g. Roblox) — *no crawler needed*
