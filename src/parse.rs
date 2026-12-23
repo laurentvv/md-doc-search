@@ -15,7 +15,7 @@
 //!   thematic break, and so does one glued under several text lines (crawled
 //!   API pages use it as a separator after a method description, where it
 //!   would otherwise turn the whole text block into a giant heading), a list
-//!   item, a block quote or a deeper heading;
+//!   item, a block quote or a deeper heading (or text glued to one of these);
 //! - headings deeper than `max_level` (3 by default, up to 6), Setext ones
 //!   included, do not split sections;
 //! - the text before the first heading is indexed as a preamble section
@@ -148,20 +148,42 @@ fn setext_underline(line: &str) -> Option<u8> {
         .then_some(if ch == b'=' { 1 } else { 2 })
 }
 
+/// True when `line` is a thematic break: three or more `*`, `_` or `-`, spaces
+/// allowed between them (a bare `---` is handled as a Setext underline first).
+fn thematic_break(line: &str) -> bool {
+    let Some(rest) = strip_up_to_3_spaces(line) else {
+        return false;
+    };
+    let mut marks = rest.chars().filter(|c| !c.is_whitespace());
+    let Some(first @ ('*' | '_' | '-')) = marks.next() else {
+        return false;
+    };
+    let mut len = 1;
+    marks.all(|c| {
+        len += 1;
+        c == first
+    }) && len >= 3
+}
+
 /// True when `text` (a trimmed line) opens a list item, a block quote or an ATX
-/// heading. A `---` glued under such a line is a separator, never a Setext
-/// underline (headings that split sections are handled before this check; the
-/// ones seen here are deeper than the configured maximum).
+/// heading (deeper than the configured maximum: the others are handled before
+/// this check). A `---` glued under such a line, or under the text glued to it,
+/// is a separator, never a Setext underline: crawled pages end that way
+/// (`#### Run` / one sentence / `---`), while nobody writes a title there.
 fn opens_block(text: &str) -> bool {
     if text.starts_with('>') || atx_heading(text, MAX_LEVEL_LIMIT).is_some() {
         return true;
     }
     let after_marker = match text.strip_prefix(['-', '*', '+']) {
         Some(rest) => Some(rest),
-        None => text
-            .trim_start_matches(|c: char| c.is_ascii_digit())
-            .strip_prefix(['.', ')'])
-            .filter(|_| text.starts_with(|c: char| c.is_ascii_digit())),
+        None => {
+            // CommonMark: an ordered list marker has 1 to 9 digits.
+            let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+            (1..=9)
+                .contains(&digits)
+                .then(|| text[digits..].strip_prefix(['.', ')']))
+                .flatten()
+        }
     };
     after_marker.is_some_and(|rest| rest.starts_with([' ', '\t']))
 }
@@ -169,7 +191,7 @@ fn opens_block(text: &str) -> bool {
 /// Text block above the current line, tracked to detect Setext underlines.
 #[derive(Clone, Copy)]
 enum Pending<'a> {
-    /// Blank line, heading or code: nothing to underline.
+    /// Blank line, heading, thematic break or code: nothing to underline.
     None,
     /// A one-line paragraph: the only block a Setext underline can promote.
     OneLine { start: usize, text: &'a str },
@@ -277,6 +299,12 @@ pub fn parse_sections_with(content: &str, max_level: u8) -> Vec<Section> {
                     slicer.open(level, text, start, offset);
                 }
             }
+            pending = Pending::None;
+            continue;
+        }
+
+        // A one-line block: it ends the paragraph above and stays in the body.
+        if thematic_break(line) {
             pending = Pending::None;
             continue;
         }
@@ -487,6 +515,7 @@ x
             "* item",
             "1. item",
             "2) item",
+            "123456789. item",
             "> quote",
             "#### Deep",
         ] {
@@ -494,10 +523,43 @@ x
             assert_eq!(headings(&content).len(), 1, "{line:?} became a heading");
         }
         // Lines that merely look like markers are still paragraphs.
-        for line in ["-dash", "1.5 release", "2024", "*emphasis* title"] {
+        for line in [
+            "-dash",
+            "1.5 release",
+            "2024",
+            "1234567890. item",
+            "*emphasis* title",
+        ] {
             let content = format!("# P\n\n{line}\n---\n\ntext\n");
             assert_eq!(headings(&content)[1].1, line);
         }
+    }
+
+    #[test]
+    fn paragraph_after_a_thematic_break_can_be_underlined() {
+        for line in ["***", "___", "* * *", " _ _ _ ", "- - -"] {
+            for before in ["", "\n", "foo\n"] {
+                let content = format!("# P\n{before}{line}\nbar\n---\n\ntext\n");
+                let hs = headings(&content);
+                assert_eq!(hs.len(), 2, "{content:?}");
+                assert_eq!(hs[1].1, "bar");
+            }
+            // The break itself is never underlined.
+            let content = format!("# P\n{line}\n---\n\ntext\n");
+            assert_eq!(headings(&content).len(), 1, "{line:?} became a heading");
+        }
+        // Not thematic breaks: too short, or mixed characters.
+        for line in ["**", "*_*"] {
+            assert_eq!(headings(&format!("{line}\n---\n"))[0].1, line);
+        }
+    }
+
+    #[test]
+    fn separator_under_text_glued_to_a_deep_heading_is_not_setext() {
+        // End of a crawled page, as found in the Godot 4.7 corpus.
+        let content = "# P\n\n#### Run\nLayers are loaded.\n---\n\n# Q\n\nb\n";
+        assert_eq!(headings(content).len(), 2);
+        assert!(bodies(content)[0].contains("Layers are loaded."));
     }
 
     #[test]
@@ -509,7 +571,9 @@ x
 
     #[test]
     fn very_long_hash_run_is_body() {
-        assert_eq!(headings(&"#".repeat(300))[0].0, 0);
+        let run = "#".repeat(300);
+        assert_eq!(headings(&run)[0].0, 0);
+        assert_eq!(bodies(&run), [run.as_str()]);
     }
 
     #[test]
