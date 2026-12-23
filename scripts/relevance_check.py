@@ -44,6 +44,12 @@ CASES = [
     ("docs/godot/godot_docs_stable_47_clean.md", "resource preloader", "rank1", "ResourcePreloader"),
     ("docs/godot/godot_docs_stable_47_clean.md", "TileSet scenes collection source", "top3", "TileSetScenesCollectionSource"),
     ("docs/godot/godot_docs_stable_47_clean.md", "Input is_action_just_pressed", "rank1", "is_action_just_pressed"),
+    # --- Godot 4.8: tutorial pages recovered from the offline ePub (2026-12-23) ---
+    ("docs/godot/godot_docs_stable_48_clean.md", "VoxelGI light leaks", "rank1", "Using Voxel global illumination"),
+    ("docs/godot/godot_docs_stable_48_clean.md", "SDFGI cascades", "rank1", "Signed distance field global illumination"),
+    ("docs/godot/godot_docs_stable_48_clean.md", "evaluating expressions Expression class", "rank1", "Evaluating expressions"),
+    ("docs/godot/godot_docs_stable_48_clean.md", "exporting for the web SharedArrayBuffer", "rank1", "Exporting for the Web"),
+    ("docs/godot/godot_docs_stable_48_clean.md", "screen-reading shaders hint_screen_texture", "rank1", "Screen-reading shaders"),
     # --- Blender ---
     ("docs/blender/Blender52LTSManual.md", "Extrude Individual Faces", "rank1", "Extrude Individual Faces"),
     ("docs/blender/Blender52LTSManual.md", "clay thumb sculpt", "rank1", "Clay Thumb"),

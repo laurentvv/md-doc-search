@@ -15,6 +15,12 @@ README "Preparing corpora"):
                                godot --doctool XML re-injection; see
                                docs/project/project_bible.md)
 
+Pages the crawler saved while the site showed a bot challenge ("Just a
+moment...") carry no documentation. Every normalization reports them with their
+URL and drops them from the clean corpus; above MAX_FAILED_RATIO it aborts and
+leaves the existing clean corpus untouched. For Godot, --epub takes their
+content from the official offline ePub instead (local file, see README).
+
 Normalization is deterministic and fence-aware (CommonMark-style tracking,
 same rules as the Rust parser):
   R1  close code fences left open by crawler truncation
@@ -40,6 +46,8 @@ Examples:
       --out Blender53Manual.md
   python scripts/fetch_docs.py godot            # normalize the existing corpus
   python scripts/fetch_docs.py godot --dry-run  # stats only, write nothing
+  python scripts/fetch_docs.py godot --epub godot-docs-epub-stable.zip
+                                                # + recover challenge pages
 """
 
 import argparse
@@ -53,6 +61,8 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
+
+from godot_epub import GodotEpub
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = REPO / "docs"
@@ -114,6 +124,70 @@ def stats(lines):
         if tracker.open is None and HEADING_RE.match(line):
             headings += 1
     return tracker.open is None, headings
+
+
+# --------------------------------------------------------- challenge pages
+
+# Above this share of failed pages, a fetch must not replace the corpus on disk.
+MAX_FAILED_RATIO = 0.02
+SOURCE_PREFIX = "> Source: http"
+GODOT_PAGE_RE = re.compile(r"https://docs\.godotengine\.org/en/[^/]+/([^?#]+)\.html")
+# Whole lines of a Cloudflare interstitial, in the language of the crawler's
+# browser. A page is one only when it shows a title AND the notice, outside
+# code, and holds nearly nothing else: real pages may quote these words.
+CHALLENGE_TITLES = {
+    "just a moment...", "performing security verification",
+    "checking your browser before accessing", "attention required! | cloudflare",
+    "un instant…", "un instant...", "vérification de sécurité en cours",
+}
+CHALLENGE_NOTICES = {
+    "enable javascript and cookies to continue",
+    "activez javascript et les cookies pour continuer",
+}
+CHALLENGE_MAX_CHARS = 2000
+
+
+def split_pages(lines):
+    """[(url or None, page lines)]: pages start at their "> Source:" line; the
+    text before the first one has no URL."""
+    pages = [(None, [])]
+    for line in lines:
+        if line.startswith(SOURCE_PREFIX):
+            pages.append((line[len("> Source: "):].strip(), []))
+        pages[-1][1].append(line)
+    return pages
+
+
+def is_challenge_page(lines) -> bool:
+    """True when a page is a bot challenge instead of the documentation."""
+    if sum(map(len, lines)) > CHALLENGE_MAX_CHARS:
+        return False
+    tracker = FenceTracker()
+    seen = set()
+    for line in lines:
+        tracker.update(line)
+        if tracker.open is None:
+            seen.add(line.strip().lstrip("#").strip().lower())
+    return bool(seen & CHALLENGE_TITLES) and bool(seen & CHALLENGE_NOTICES)
+
+
+def replace_challenge_pages(lines, epub):
+    """Swap challenge pages for their ePub content, drop those without any.
+    Returns (lines, page count, recovered URLs, dropped URLs)."""
+    pages = split_pages(lines)
+    out, recovered, dropped = [], [], []
+    for url, page in pages:
+        if url is None or not is_challenge_page(page):
+            out.extend(page)
+            continue
+        name = GODOT_PAGE_RE.fullmatch(url)
+        text = epub.page(name.group(1)) if epub and name else None
+        if text and text.strip():
+            recovered.append(url)
+            out.extend(f"> Source: {url}\n\n{text}\n".splitlines(keepends=True))
+        else:
+            dropped.append(url)
+    return out, len(pages) - 1, recovered, dropped
 
 
 # ------------------------------------------------------------ normalizations
@@ -295,8 +369,6 @@ def normalize(name: str, lines, report):
 
 # ------------------------------------------------------------------ fetching
 
-# Above this share of failed pages, a fetch must not replace the corpus on disk.
-MAX_FAILED_RATIO = 0.02
 LINK_RE = re.compile(r"\((/docs[^)]*\.md)\)")
 FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.DOTALL)
 
@@ -450,11 +522,35 @@ def fetch_blender(epub: str, out_md: Path, pkg_name=None, media_name=None):
 # ---------------------------------------------------------------------- main
 
 
-def process(name: str, raw: Path, clean: Path, dry_run: bool):
+def open_godot_epub(path: Path, raw: Path) -> GodotEpub:
+    """Open the offline ePub, refusing one of another version than `raw`."""
+    if not path.exists():
+        sys.exit(f"abort: EPUB not found: {path}")
+    epub = GodotEpub(path)
+    wanted = re.fullmatch(r"godot_docs_stable_(\d+)", raw.stem)
+    if wanted and epub.version().replace(".", "") != wanted.group(1):
+        sys.exit(f"abort: the EPUB documents version {epub.version() or 'unknown'}, "
+                 f"not the one of {raw.name}")
+    return epub
+
+
+def process(name: str, raw: Path, clean: Path, dry_run: bool, epub=None):
     lines = raw.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
     parity0, headings0 = stats(lines)
     print(f"before: {len(lines)} lines, fences balanced: {parity0}, "
           f"H1-H3 outside fences: {headings0}")
+
+    lines, total, recovered, dropped = replace_challenge_pages(lines, epub)
+    if recovered:
+        print(f"  {len(recovered)} challenge page(s) recovered from the EPUB")
+    if dropped:
+        print(f"WARNING: {len(dropped)} of {total} page(s) are a bot challenge, "
+              "not documentation; left out of the clean corpus:", file=sys.stderr)
+        for url in dropped:
+            print(f"  {url}", file=sys.stderr)
+        if len(dropped) > total * MAX_FAILED_RATIO:
+            sys.exit("abort: too many challenge pages; existing clean corpus left "
+                     "untouched (fetch them again, or godot: --epub)")
 
     if dry_run:
         print("dry-run: no file written")
@@ -473,7 +569,9 @@ def process(name: str, raw: Path, clean: Path, dry_run: bool):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("corpus", choices=["roblox-docs", "roblox-engine", "blender", "godot"])
-    ap.add_argument("--epub", help="blender only: EPUB URL or local path")
+    ap.add_argument("--epub", help="blender: EPUB URL or local path; godot: local "
+                                   "path of the official offline EPUB (or the zip "
+                                   "around it), to recover challenge pages")
     ap.add_argument("--out", help="blender only: output markdown filename in "
                                   "docs/blender/ (e.g. Blender53Manual.md); "
                                   "the downloaded EPUB package is named after "
@@ -521,7 +619,9 @@ def main():
         sys.exit(f"abort: corpus not found: {raw}")
     if args.corpus != "blender" or args.dry_run:
         clean = raw.with_name(raw.stem + "_clean.md")
-        process(args.corpus, raw, clean, args.dry_run)
+        epub = open_godot_epub(Path(args.epub), raw) \
+            if args.corpus == "godot" and args.epub else None
+        process(args.corpus, raw, clean, args.dry_run, epub)
     if not args.dry_run:  # dry-run promises to write nothing at all
         (raw.parent / "BUILT_AT.txt").write_text(
             f"{args.corpus}: raw fetched/normalized {stamp}\n", encoding="utf-8")

@@ -100,6 +100,7 @@ Run the §2 loop (bootstrap → log → sync → re-bootstrap on error). A featu
 *(schema contracts, product invariants, domain rules…)*
 
 ### Pitfalls & lessons (dated format)
+- **[2026-12-23] Godot 4.8 crawl** — 383 pages were Cloudflare challenge pages saved as documentation. After any crawl run `fetch_docs.py` (it reports and drops them) and recover the pages from an official offline export (`godot --epub`), never by defeating the protection. Rebuilding the 4.8 clean corpus requires `--epub`.
 - **[YYYY-MM-DD] context** — rule kept. *(Lessons live HERE, never in the common block: it is overwritten on every sync.)*
 
 ### References
