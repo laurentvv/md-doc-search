@@ -70,6 +70,13 @@ class ChallengePages(unittest.TestCase):
                     code = e.code
             return code, clean.read_text(encoding="utf-8"), err.getvalue()
 
+    def test_unreadable_epub_aborts_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp, "broken.zip")
+            broken.write_bytes(b"not a zip")
+            with self.assertRaisesRegex(SystemExit, "not a readable EPUB"):
+                fetch_docs.open_godot_epub(broken, Path("godot_docs_stable_48.md"))
+
     def test_few_challenge_pages_warn_and_many_abort(self):
         code, clean, err = self.run_process(99, 1)
         self.assertEqual(code, 0)
