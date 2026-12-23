@@ -31,6 +31,9 @@ same rules as the Rust parser):
   R3  strip repeated navigation/footer scaffolding from every Godot page
       (nav menu, breadcrumb, "Copy to clipboard", "* * *", "User-contributed
       notes" footer, duplicate suffixed H1, thematic breaks)
+  R4  turn the method, constructor, operator and annotation signatures of the
+      Godot class pages into H3 headings (the 4.8 crawl has them as plain
+      lines, which leaves one giant "Method Descriptions" section per class)
 
 Outputs: the raw corpus (when fetched) plus a `<name>_clean.md` next to it.
 Originals are never modified. Every run prints fence-parity and heading
@@ -75,6 +78,10 @@ GODOT_NAV_LINES = {
 }
 GODOT_BREADCRUMB_RE = re.compile(r"^\* Godot Engine \d+\.\d+ documentation in English\s*$")
 GODOT_H1_SUFFIX_RE = re.compile(r"^#\s.* — Godot Engine \(stable\) documentation in English\s*$")
+# "bool **is_stopped**() const 🔗": the permalink sign marks a definition.
+GODOT_SIGNATURE_RE = re.compile(r"(?:\S.*? )?\*\*(?:operator .+?|@?\w+)\*\*\(")
+GODOT_PERMALINK = "🔗"
+GODOT_LINK_RE = re.compile(r'\[([^\[\]]*)\]\(https://docs\.godotengine\.org/[^)\s]*(?: "[^"]*")?\)')
 HEADING_RE = re.compile(r"^ {0,3}#{1,3} \S")
 
 # ---------------------------------------------------------------- fence model
@@ -351,6 +358,48 @@ def strip_godot_scaffolding(lines):
     return out, counts
 
 
+def close_signature(text: str) -> str:
+    """Drop what the crawler repeats after the parameters on @GlobalScope:
+    "f(a: int, b: int), b: int) vararg" -> "f(a: int, b: int) vararg". Any other
+    text after the parameters is kept as it is."""
+    if text.count(")") <= text.count("("):
+        return text
+    depth = 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if ch == ")" and depth == 0:
+            if not text.startswith((",", ")"), i + 1):
+                return text
+            return text[:i + 1] + text[text.rindex(")") + 1:]
+    return text
+
+
+def promote_godot_signatures(lines):
+    """R4: one H3 section per callable of a class page, titled by its plain
+    signature. Overloaded constructors carry the permalink on the first only."""
+    out, n = [], 0
+    tracker = FenceTracker()
+    in_class = in_constructors = False
+    for line in lines:
+        tracker.update(line)
+        if line.startswith(SOURCE_PREFIX):
+            in_class = "/classes/class_" in line
+            in_constructors = False
+        if not in_class or tracker.open is not None:
+            out.append(line)
+            continue
+        if line.startswith("#"):
+            line = GODOT_LINK_RE.sub(r"\1", line)  # "[](url "Link to this heading")"
+            in_constructors = line.startswith("## Constructor Descriptions")
+        elif GODOT_SIGNATURE_RE.match(line) and (GODOT_PERMALINK in line or in_constructors):
+            text = GODOT_LINK_RE.sub(r"\1", line).replace(GODOT_PERMALINK, "").strip()
+            text = re.sub(r"\*\*(.+?)\*\*\(", r"\1(", text, count=1)
+            line = f"### {close_signature(text)}\n"
+            n += 1
+        out.append(line)
+    return out, n
+
+
 def normalize(name: str, lines, report):
     if name.startswith("godot"):
         lines, counts = heal_fences(lines)
@@ -359,6 +408,8 @@ def normalize(name: str, lines, report):
         lines, counts = strip_godot_scaffolding(lines)
         report("R3 scaffolding removed: " + ", ".join(
             f"{v}x {k}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])))
+        lines, n = promote_godot_signatures(lines)
+        report(f"R4 signatures promoted to headings: {n}")
     elif name.startswith("roblox"):
         lines, n = fix_midline_fences(lines)
         report(f"R2 moved {n} mid-line fence(s) onto their own line")
