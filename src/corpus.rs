@@ -204,12 +204,19 @@ pub(crate) struct FrontMatter {
 }
 
 /// True when `line` looks like the start of a YAML mapping (`key:`, `key: v`).
+/// A key may hold spaces only when quoted: unquoted, it cannot be told from
+/// prose (`Please note: ...`), and taking prose for metadata would drop it.
 fn is_yaml_key(line: &str) -> bool {
     line.split_once(':').is_some_and(|(key, value)| {
+        let quoted = key.len() > 2
+            && ['"', '\'']
+                .iter()
+                .any(|&q| key.starts_with(q) && key.ends_with(q));
         !key.is_empty()
-            && key
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\''))
+            && (quoted
+                || key
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
             && (value.is_empty() || value.starts_with([' ', '\t']))
     })
 }
@@ -228,21 +235,29 @@ pub(crate) fn split_front_matter(raw: &str) -> (FrontMatter, &str) {
     }
     let mut offset = content.find('\n').map_or(content.len(), |i| i + 1);
     let mut fm = FrontMatter::default();
-    let mut seen_key = false;
+    // Indentation of the top-level keys, known once the first one is seen.
+    let mut indent: Option<&str> = None;
     for line in lines {
         offset += line.len();
         let trimmed = line.trim_end();
         if trimmed == "---" || trimmed == "..." {
             return (fm, &content[offset..]);
         }
-        if !seen_key && !trimmed.is_empty() && !trimmed.starts_with('#') {
-            if !is_yaml_key(trimmed) {
+        let text = trimmed.trim_start_matches(' ');
+        if indent.is_none() && !text.is_empty() && !text.starts_with('#') {
+            let spaces = &trimmed[..trimmed.len() - text.len()];
+            // Four spaces or more: an indented code block under a break.
+            if spaces.len() > 3 || !is_yaml_key(text) {
                 break;
             }
-            seen_key = true;
+            indent = Some(spaces);
         }
+        // Nested keys (`og:` / `  title:`) are not the page's own.
+        let Some(top_level) = indent.and_then(|spaces| trimmed.strip_prefix(spaces)) else {
+            continue;
+        };
         for (key, slot) in [("url:", &mut fm.url), ("title:", &mut fm.title)] {
-            if let Some(value) = trimmed.strip_prefix(key) {
+            if let Some(value) = top_level.strip_prefix(key) {
                 let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
                 if !value.is_empty() {
                     *slot = Some(value.to_string());
@@ -337,6 +352,20 @@ body
         let raw = "---\n# generated\n\ntitle: T\n---\nbody\n";
         assert_eq!(split_front_matter(raw).1, "body\n");
         assert_eq!(split_front_matter("---\n---\nbody\n").1, "body\n");
+    }
+
+    #[test]
+    fn indented_front_matter_and_quoted_keys_are_read() {
+        let raw = "---\n  # generated\n  title: T\n  og:\n    title: Nested\n---\nbody\n";
+        let (fm, body) = split_front_matter(raw);
+        assert_eq!(fm.title.as_deref(), Some("T"));
+        assert_eq!(body, "body\n");
+        let raw = "---\n\"my key\": v\ntitle: T\n---\nbody\n";
+        assert_eq!(split_front_matter(raw).0.title.as_deref(), Some("T"));
+        // Prose with a colon, or an indented code block, is page content.
+        for raw in ["---\nPlease note: x\n---\n", "---\n    key: v\n---\n"] {
+            assert_eq!(split_front_matter(raw), (FrontMatter::default(), raw));
+        }
     }
 
     #[test]

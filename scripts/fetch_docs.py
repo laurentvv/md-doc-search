@@ -318,16 +318,23 @@ def http_get(url: str, tries: int = 3) -> bytes:
 def http_download(url: str, dest: Path):
     """Stream a large file to disk (the Blender EPUB zip is ~500 MB). It only
     takes its final name once complete: an interrupted download never replaces
-    a good package."""
+    a good package, and leaves nothing behind."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     part = dest.with_name(dest.name + ".part")
-    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
-        shutil.copyfileobj(resp, f)
-        expected = resp.headers.get("Content-Length")
-    if expected and part.stat().st_size != int(expected):
-        sys.exit(f"abort: truncated download, {part.stat().st_size} of "
-                 f"{expected} bytes (kept as {part.name})")
-    part.replace(dest)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
+            shutil.copyfileobj(resp, f)
+            expected = (resp.headers.get("Content-Length") or "").strip()
+        size = part.stat().st_size
+        if not expected.isdecimal():
+            print("WARNING: the server gave no usable Content-Length, "
+                  f"completeness of the {size} bytes not checked", file=sys.stderr)
+        elif size != int(expected):
+            sys.exit(f"abort: truncated download, {size} of {expected} bytes")
+        part.replace(dest)
+    except BaseException:  # Ctrl-C and sys.exit included
+        part.unlink(missing_ok=True)
+        raise
     print(f"downloaded {dest.stat().st_size / 1e6:.0f} MB -> {dest}")
 
 
