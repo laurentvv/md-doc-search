@@ -4,7 +4,7 @@
 
 **Offline full-text search over version-pinned Markdown documentation — built to ground AI coding agents on the exact docs version they target.**
 
-![Rust](https://img.shields.io/badge/rust-1.85%2B-orange) ![License](https://img.shields.io/badge/license-MIT-blue) ![Platform](https://img.shields.io/badge/platform-windows%20%7C%20linux%20%7C%20macos-lightgrey) [![CI](https://github.com/laurentvv/md-doc-search/actions/workflows/ci.yml/badge.svg)](https://github.com/laurentvv/md-doc-search/actions/workflows/ci.yml)
+![Rust](https://img.shields.io/badge/rust-1.85%2B-orange) ![License](https://img.shields.io/badge/license-MIT-blue) ![Platform](https://img.shields.io/badge/platform-windows%20%7C%20linux%20%7C%20macos-lightgrey)
 
 A small dependency-light Rust binary that answers *precise* technical queries (`Boolean Modifier`, `Input is_action_just_pressed`, `Volume Scatter`) against a local Markdown snapshot of the documentation you actually target — in ~40 ms, with no network, no server, and no index to maintain.
 
@@ -99,7 +99,8 @@ md-doc-search docs/haproxy/ "set server maintenance mode" --top-k 2
 
 - Every `.md` file under the directory is a page (recursive walk; hidden files and folders such as `.git/` are skipped; other extensions are ignored). Pages are read in a deterministic order (relative path).
 - Each page is sliced on its own: a page that starts without a heading never inherits the headings of the previous one. IDF weights are computed over the whole directory.
-- A leading YAML front matter (`---` … `---`) is stripped from the searchable text; its `url:` field, when present, is printed as `> Source: <url>` so the agent can cite the canonical page. `> File:` gives the page path relative to the directory, ready to open for more context.
+- A leading YAML front matter (`---` … `---`) is stripped from the searchable text; (a page that merely opens with a `---` thematic break is left whole); its `url:` field, when present, is printed as `> Source: <url>` so the agent can cite the canonical page. `> File:` gives the page path relative to the directory, ready to open for more context.
+- Files are read as UTF-8; stray invalid bytes (a Latin-1 page) are replaced instead of failing the whole search. A UTF-16 file is an error that names it.
 - Measured on real mirrors: 0.3-0.7 s for 2-16 MB directories (67 to 2 447 pages) on Windows, file reading included.
 
 ## How ranking works
@@ -115,7 +116,7 @@ Sections are then scored:
 5. **Exact-phrase bonus** for the full keyword sequence (normalized: case and repeated spaces don't matter; skipped for single-keyword queries).
 6. **Coverage factor** — a section matching only part of the query keeps a proportional share of its score, so one repeated term cannot outrank a section covering them all.
 7. **Occurrence cap (20)** and **length normalization** — giant sections can't win by being giant. Bare headings (a `## Options` with no body) stay indexed — a word existing *only* on such a heading is still found — but their score is scaled (×0.2) so they don't steal a top-k slot from content sections.
-8. **Token budget** — output is capped at `max_tokens` (≈4 chars/token, counted in *characters*, not bytes). Sections get a greedy share of the budget: what short sections leave unused flows to longer ones. Truncation lands on a line boundary and closes a code fence left open by the cut, with an explicit truncation marker (agents can raise the budget and re-query).
+8. **Token budget** — output is capped at `max_tokens` (≈4 chars/token, counted in *characters*, not bytes). Sections get a greedy share of the budget: what short sections leave unused flows to longer ones. Truncation lands on a line boundary (on a word boundary when a paragraph longer than the budget sits on one line) and closes a code fence left open by the cut, with an explicit truncation marker (agents can raise the budget and re-query). The best hit is always shown, at least its heading and the marker; lower-ranked hits that no longer fit are left out.
 
 Directory corpora add page identity (single-file corpora keep the ranking above unchanged):
 
@@ -247,20 +248,20 @@ Manual equivalents (if you process another corpus by hand): strip repeated nav b
 Relevance regression suite:
 
 ```bash
-python scripts/relevance_check.py   # 39 assertions across all four corpora
+python scripts/relevance_check.py   # 44 assertions across all four corpora
 ```
 
 ## Limitations
 
 - **Full-text, not semantic** — queries need the corpus' vocabulary. That is precisely where agents need grounding (exact identifiers), but for concept-level questions pair it with your agent's general knowledge.
 - **Linear scan** — instant up to ~100 MB corpora; beyond that, port the scoring to an indexed engine (e.g. Tantivy).
-- Output section markers and truncation messages are in French (the author's language, kept stable for existing skills); scores and content are untouched corpus text, and errors go to stderr in English.
-- A Setext underline (`---`) directly following a one-line list item is treated as a heading — a rare markdown edge case. A `---` glued under several text lines is a separator, not a heading (crawled API pages use it that way).
+- Output section markers and truncation messages are in French (the author's language, kept stable for existing skills); content is untouched corpus text, except that a line imitating a section marker is prefixed with `\` (crawled text cannot fake the end of a result), and errors go to stderr in English.
+- A `---` glued under several text lines is a separator, not a Setext heading as CommonMark would have it (crawled API pages use it that way).
 
 ## Development
 
 ```bash
-cargo test                                          # 65 unit + integration tests
+cargo test                                          # 78 unit + integration tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 python scripts/relevance_check.py                   # relevance suite on local corpora (docs/, gitignored)
@@ -284,7 +285,7 @@ Judge a ranking change on these tables, never on single queries (one query is ~1
 
 Identifier queries gain the most (hit@1 51 → 68 of 84); task queries keep their hit@1 (76 of 117) and gain at hit@3/5. The test set was first run once with a candidate that also matched plurals through their singular: 30 / 45 / 47 (hit@1 below the 32 baseline, task queries losing). Dropping that one feature, decided on all three sets, gives the row above, so the test figures are not fully blind. About 80 ms per query on Windows.
 
-CI runs fmt, clippy, tests and a release build on windows / linux / macos. Publishing a GitHub release (tag `vX.Y.Z`) also attaches prebuilt binaries automatically (`windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64` — see `.github/workflows/release.yml`).
+There is no hosted CI: run these checks locally before each pull request.
 
 ## License
 

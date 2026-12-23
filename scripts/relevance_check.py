@@ -8,7 +8,7 @@ and checks expectations:
   found           the query must return results (exit code 0)
 
 Exit code is non-zero if any expectation fails. Missing corpora (e.g. the
-`*_clean.md` files before `clean_corpus.py --write`) are skipped with a notice.
+`*_clean.md` files before a `fetch_docs.py` run) are skipped with a notice.
 """
 
 import argparse
@@ -85,8 +85,8 @@ def run_query(binary: Path, corpus: Path, query: str):
 def check(expectation, substr, code, sections):
     if expectation == "found":
         return code == 0, "exit 0" if code == 0 else f"exit {code}"
-    if code != 0:
-        return False, f"exit {code}"
+    if code != 0 or not sections:
+        return False, f"exit {code}, {len(sections)} section(s)"
     pool = sections[:3] if expectation == "top3" else sections[:1]
     hay = "\n".join(pool).lower()
     if substr.lower() in hay:

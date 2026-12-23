@@ -8,6 +8,7 @@
 //! so results can cite the canonical page.
 
 use std::fs;
+use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -57,7 +58,7 @@ pub fn load(path: &Path) -> Result<Corpus, SearchError> {
 /// Same as [`load`].
 pub fn load_with(path: &Path, max_level: u8) -> Result<Corpus, SearchError> {
     if !path.is_dir() {
-        let raw = fs::read_to_string(path)?;
+        let raw = read_text(path)?;
         let text = split_front_matter(&raw).1.to_string();
         let sections = parse_sections_with(&text, max_level);
         return Ok(Corpus {
@@ -79,14 +80,14 @@ pub fn load_with(path: &Path, max_level: u8) -> Result<Corpus, SearchError> {
     let mut sections = Vec::new();
     let mut sources = Vec::with_capacity(pages.len());
     for (rel, file) in pages {
-        let raw = fs::read_to_string(&file)?;
+        let raw = read_text(&file)?;
         let (fm, body) = split_front_matter(&raw);
         let start = text.len();
         // Page name: front matter title plus relative path without `.md`
         // (`docs/git-stash`, `global-section/performance-tuning/maxconn`): a
         // query naming the page, the command or its section of the docs finds
         // it. The path also makes the name unique per page.
-        let path = rel.strip_suffix(".md").unwrap_or(&rel);
+        let path = strip_md_extension(&rel);
         let page = match &fm.title {
             Some(title) => format!("{title} {path}"),
             None => path.to_string(),
@@ -122,8 +123,26 @@ pub fn source_at(sources: &[Source], offset: usize) -> Option<&Source> {
     sources.get(idx).filter(|s| s.range.contains(&offset))
 }
 
+/// Read a Markdown file. Invalid UTF-8 bytes are replaced instead of failing: a
+/// stray Latin-1 page must not make a whole directory unsearchable. UTF-16 is
+/// refused, since it would decode to text that never matches anything.
+fn read_text(path: &Path) -> Result<String, SearchError> {
+    let bytes = fs::read(path).map_err(|e| with_path(path, &e))?;
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        let e = io::Error::new(io::ErrorKind::InvalidData, "UTF-16 text, expected UTF-8");
+        return Err(with_path(path, &e));
+    }
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// Same error, with the path it is about in the message.
+fn with_path(path: &Path, e: &io::Error) -> SearchError {
+    SearchError::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
 fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), SearchError> {
-    for entry in fs::read_dir(dir)? {
+    for entry in fs::read_dir(dir).map_err(|e| with_path(dir, &e))? {
         let entry = entry?;
         let name = entry.file_name();
         if name.to_string_lossy().starts_with('.') {
@@ -152,12 +171,20 @@ fn relative(root: &Path, file: &Path) -> String {
         .join("/")
 }
 
+/// `path` without its `.md` extension, in any letter case (`README.MD`).
+fn strip_md_extension(path: &str) -> &str {
+    match path.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("md") => stem,
+        _ => path,
+    }
+}
+
 /// Lowercase file stem without `.md` nor a man-page section suffix:
 /// `openssh-client/ssh-keygen.1.en.md` -> `ssh-keygen`, `pm.max_children.md`
 /// -> `pm.max_children`.
 pub(crate) fn bare_stem(rel: &str) -> String {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    let mut stem = name.strip_suffix(".md").unwrap_or(name).to_lowercase();
+    let mut stem = strip_md_extension(name).to_lowercase();
     if let Some(s) = stem.strip_suffix(".en") {
         stem = s.to_string();
     }
@@ -176,9 +203,23 @@ pub(crate) struct FrontMatter {
     pub(crate) title: Option<String>,
 }
 
+/// True when `line` looks like the start of a YAML mapping (`key:`, `key: v`).
+fn is_yaml_key(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(key, value)| {
+        !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\''))
+            && (value.is_empty() || value.starts_with([' ', '\t']))
+    })
+}
+
 /// Split a leading YAML front matter (`---` ... `---`) off `raw`: returns its
 /// `url:` and `title:` values (unquoted) and the remaining Markdown. Text
-/// without front matter, or with an unterminated one, is returned whole.
+/// without front matter, or with an unterminated one, is returned whole; so is
+/// text that opens with a thematic break (the first line that is neither blank
+/// nor a comment is not a YAML key), which would otherwise lose everything up
+/// to the next `---`.
 pub(crate) fn split_front_matter(raw: &str) -> (FrontMatter, &str) {
     let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut lines = content.split_inclusive('\n');
@@ -187,11 +228,18 @@ pub(crate) fn split_front_matter(raw: &str) -> (FrontMatter, &str) {
     }
     let mut offset = content.find('\n').map_or(content.len(), |i| i + 1);
     let mut fm = FrontMatter::default();
+    let mut seen_key = false;
     for line in lines {
         offset += line.len();
         let trimmed = line.trim_end();
         if trimmed == "---" || trimmed == "..." {
             return (fm, &content[offset..]);
+        }
+        if !seen_key && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if !is_yaml_key(trimmed) {
+                break;
+            }
+            seen_key = true;
         }
         for (key, slot) in [("url:", &mut fm.url), ("title:", &mut fm.title)] {
             if let Some(value) = trimmed.strip_prefix(key) {
@@ -219,6 +267,7 @@ mod tests {
         );
         assert_eq!(bare_stem("mod/core/AllowOverride.md"), "allowoverride");
         assert_eq!(bare_stem("journald.conf.md"), "journald.conf");
+        assert_eq!(bare_stem("docs/README.MD"), "readme");
     }
 
     #[test]
@@ -273,6 +322,36 @@ body
         assert_eq!(split_front_matter(unterminated), (none(), unterminated));
         // A thematic break later in the page is not front matter.
         assert_eq!(split_front_matter("text\n---\n"), (none(), "text\n---\n"));
+    }
+
+    #[test]
+    fn leading_thematic_break_is_not_front_matter() {
+        for raw in [
+            "---\n\nFirst page.\n\n---\n\n# Second\n",
+            "---\n> Source: https://e.org\n---\n",
+            "---\nSee https://e.org: a link\n---\n",
+        ] {
+            assert_eq!(split_front_matter(raw), (FrontMatter::default(), raw));
+        }
+        // Comments and blank lines may precede the first key.
+        let raw = "---\n# generated\n\ntitle: T\n---\nbody\n";
+        assert_eq!(split_front_matter(raw).1, "body\n");
+        assert_eq!(split_front_matter("---\n---\nbody\n").1, "body\n");
+    }
+
+    #[test]
+    fn undecodable_page_does_not_fail_the_directory() {
+        let dir = std::env::temp_dir().join(format!("mds-enc-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.md"), "# A\n\nfine\n").unwrap();
+        fs::write(dir.join("latin1.md"), b"# Caf\xe9\n\nmenu\n").unwrap();
+        let ok = load(&dir);
+        fs::write(dir.join("utf16.md"), b"\xff\xfe#\0").unwrap();
+        let utf16 = load(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ok.unwrap().sections.len(), 2);
+        // The message names the faulty file.
+        assert!(utf16.err().unwrap().to_string().contains("utf16.md"));
     }
 
     #[test]

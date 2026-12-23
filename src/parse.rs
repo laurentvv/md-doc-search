@@ -14,9 +14,10 @@
 //!   only under a one-line paragraph: a `---` that follows a blank line stays a
 //!   thematic break, and so does one glued under several text lines (crawled
 //!   API pages use it as a separator after a method description, where it
-//!   would otherwise turn the whole text block into a giant heading);
-//! - headings deeper than `max_level` (3 by default, up to 6) do not split
-//!   sections;
+//!   would otherwise turn the whole text block into a giant heading), a list
+//!   item, a block quote or a deeper heading;
+//! - headings deeper than `max_level` (3 by default, up to 6), Setext ones
+//!   included, do not split sections;
 //! - the text before the first heading is indexed as a preamble section
 //!   (level 0) instead of being dropped;
 //! - sections whose body is empty (a bare heading like `## Options`) stay in
@@ -102,25 +103,16 @@ fn strip_up_to_3_spaces(line: &str) -> Option<&str> {
 /// ATX heading `(level, text)` of `line`, levels 1 to `max_level` only.
 fn atx_heading(line: &str, max_level: u8) -> Option<(u8, &str)> {
     let rest = strip_up_to_3_spaces(line)?;
-    let mut level = 0u8;
-    for &b in rest.as_bytes() {
-        if b == b'#' {
-            level += 1;
-        } else {
-            break;
-        }
-    }
+    let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+    let level = u8::try_from(hashes).ok()?;
     if level == 0 || level > max_level {
         return None;
     }
-    let after = &rest[usize::from(level)..];
+    let after = &rest[hashes..];
     let text = after.trim();
-    if !text.is_empty() {
-        // `#foo` is not a heading: a space or tab must follow the hashes.
-        let b = rest.as_bytes()[usize::from(level)];
-        if b != b' ' && b != b'\t' {
-            return None;
-        }
+    // `#foo` is not a heading: a space or tab must follow the hashes.
+    if !text.is_empty() && !after.starts_with([' ', '\t']) {
+        return None;
     }
     Some((level, strip_closing_sequence(text)))
 }
@@ -156,6 +148,85 @@ fn setext_underline(line: &str) -> Option<u8> {
         .then_some(if ch == b'=' { 1 } else { 2 })
 }
 
+/// True when `text` (a trimmed line) opens a list item, a block quote or an ATX
+/// heading. A `---` glued under such a line is a separator, never a Setext
+/// underline (headings that split sections are handled before this check; the
+/// ones seen here are deeper than the configured maximum).
+fn opens_block(text: &str) -> bool {
+    if text.starts_with('>') || atx_heading(text, MAX_LEVEL_LIMIT).is_some() {
+        return true;
+    }
+    let after_marker = match text.strip_prefix(['-', '*', '+']) {
+        Some(rest) => Some(rest),
+        None => text
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .strip_prefix(['.', ')'])
+            .filter(|_| text.starts_with(|c: char| c.is_ascii_digit())),
+    };
+    after_marker.is_some_and(|rest| rest.starts_with([' ', '\t']))
+}
+
+/// Text block above the current line, tracked to detect Setext underlines.
+#[derive(Clone, Copy)]
+enum Pending<'a> {
+    /// Blank line, heading or code: nothing to underline.
+    None,
+    /// A one-line paragraph: the only block a Setext underline can promote.
+    OneLine { start: usize, text: &'a str },
+    /// Several lines, a list item, a quote...: `---` under it is a separator.
+    Other,
+}
+
+/// Sections found so far, plus the one being read.
+struct Slicer<'a> {
+    content: &'a str,
+    sections: Vec<Section>,
+    /// Open headings, outermost first; the last one is the current section
+    /// (empty while reading the preamble).
+    stack: Vec<(u8, &'a str)>,
+    /// Where the current section body starts.
+    body_start: usize,
+}
+
+impl<'a> Slicer<'a> {
+    /// End the current section at `body_end` and start the one titled
+    /// `heading`, whose body begins at `body_start`.
+    fn open(&mut self, level: u8, heading: &'a str, body_end: usize, body_start: usize) {
+        self.flush(body_end);
+        while self.stack.last().is_some_and(|&(l, _)| l >= level) {
+            self.stack.pop();
+        }
+        self.stack.push((level, heading));
+        self.body_start = body_start;
+    }
+
+    /// Push the current section. Bare headings (empty body) are kept in the
+    /// index so a word that exists only on such a heading remains findable;
+    /// ranking penalizes them via `has_body`.
+    fn flush(&mut self, body_end: usize) {
+        let range = self.body_start..body_end;
+        let has_body = !self.content[range.clone()].trim().is_empty();
+        let (level, heading, ancestors) = match self.stack.split_last() {
+            Some((&(level, heading), ancestors)) => (level, heading, ancestors),
+            None => (0, "", &[][..]),
+        };
+        // An empty preamble (file starting with a heading) holds nothing
+        // indexable; bare headings (heading without body) are kept.
+        if heading.is_empty() && !has_body {
+            return;
+        }
+        self.sections.push(Section {
+            range,
+            level,
+            heading: heading.to_string(),
+            breadcrumb: ancestors.iter().map(|(_, t)| (*t).to_string()).collect(),
+            has_body,
+            page: String::new(),
+            page_stem: String::new(),
+        });
+    }
+}
+
 /// Split `content` into sections, in document order, on `#`..`###` headings.
 #[must_use]
 pub fn parse_sections(content: &str) -> Vec<Section> {
@@ -167,20 +238,14 @@ pub fn parse_sections(content: &str) -> Vec<Section> {
 #[must_use]
 pub fn parse_sections_with(content: &str, max_level: u8) -> Vec<Section> {
     let max_level = max_level.clamp(1, MAX_LEVEL_LIMIT);
-    let mut sections = Vec::new();
-    // Open headings, current section on top: (level, title).
-    let mut stack: Vec<(u8, String)> = Vec::new();
+    let mut slicer = Slicer {
+        content,
+        sections: Vec::new(),
+        stack: Vec::new(),
+        body_start: 0,
+    };
     let mut fence: Option<Fence> = None;
-
-    let mut body_start = 0usize; // where the current section body starts
-    let mut level = 0u8; // current section level (0 = preamble)
-    let mut heading = String::new();
-    let mut breadcrumb: Vec<String> = Vec::new();
-
-    // Pending paragraph, kept to detect Setext underlines.
-    let mut para_start: Option<usize> = None;
-    let mut para_text = String::new();
-    let mut para_lines = 0usize;
+    let mut pending = Pending::None;
 
     let mut offset = 0usize;
     for line in content.split_inclusive('\n') {
@@ -195,132 +260,47 @@ pub fn parse_sections_with(content: &str, max_level: u8) -> Vec<Section> {
         }
         if let Some(open) = fence_opener(line) {
             fence = Some(open);
-            reset_paragraph(&mut para_start, &mut para_text);
+            pending = Pending::None;
             continue; // the fence line itself is body
         }
-
-        if let Some((lvl, text)) = atx_heading(line, max_level) {
-            flush(
-                &mut sections,
-                content,
-                body_start..line_start,
-                level,
-                &heading,
-                &breadcrumb,
-            );
-            pop_shallower(&mut stack, lvl);
-            stack.push((lvl, text.to_string()));
-            level = lvl;
-            heading = text.to_string();
-            breadcrumb = ancestor_titles(&stack);
-            body_start = offset;
-            reset_paragraph(&mut para_start, &mut para_text);
+        if let Some((level, text)) = atx_heading(line, max_level) {
+            slicer.open(level, text, line_start, offset);
+            pending = Pending::None;
             continue;
         }
-
-        if let Some(lvl) = setext_underline(line) {
-            // Only a one-line paragraph can be a Setext heading in a crawled corpus.
-            if let Some(ps) = para_start.filter(|_| para_lines == 1) {
-                // The pending paragraph becomes the heading of a new section;
-                // the current section body ends where that paragraph started.
-                flush(
-                    &mut sections,
-                    content,
-                    body_start..ps,
-                    level,
-                    &heading,
-                    &breadcrumb,
-                );
-                pop_shallower(&mut stack, lvl);
-                let text = std::mem::take(&mut para_text);
-                para_start = None;
-                stack.push((lvl, text.clone()));
-                level = lvl;
-                heading = text;
-                breadcrumb = ancestor_titles(&stack);
-                body_start = offset;
-                continue;
+        if let Some(level) = setext_underline(line) {
+            // The pending line becomes the heading of a new section, and the
+            // current section ends where that line started. Otherwise this is
+            // a bare thematic break: ordinary body line.
+            if let Pending::OneLine { start, text } = pending {
+                if level <= max_level {
+                    slicer.open(level, text, start, offset);
+                }
             }
-            // Bare thematic break: ordinary body line.
-            reset_paragraph(&mut para_start, &mut para_text);
+            pending = Pending::None;
             continue;
         }
 
-        if line.trim().is_empty() {
-            reset_paragraph(&mut para_start, &mut para_text);
-            continue;
-        }
-        // Ordinary body line: extends or starts the pending paragraph. Only
-        // lines indented by less than 4 spaces may START a paragraph (deeper
-        // indentation is an indented code block).
-        let indent = line.len() - line.trim_start_matches(' ').len();
         let text = line.trim();
-        if para_start.is_none() && indent < 4 {
-            para_start = Some(line_start);
-            para_lines = 1;
-            para_text = text.to_string();
-        } else if para_start.is_some() {
-            para_lines += 1;
-            para_text.push(' ');
-            para_text.push_str(text);
-        }
+        pending = match pending {
+            _ if text.is_empty() => Pending::None,
+            // Only a line indented by less than 4 spaces may start a paragraph
+            // (deeper indentation, or a tab, is an indented code block).
+            Pending::None => match strip_up_to_3_spaces(line) {
+                Some(rest) if rest.starts_with('\t') => Pending::None,
+                None => Pending::None,
+                Some(_) if opens_block(text) => Pending::Other,
+                Some(_) => Pending::OneLine {
+                    start: line_start,
+                    text,
+                },
+            },
+            Pending::OneLine { .. } | Pending::Other => Pending::Other,
+        };
     }
 
-    flush(
-        &mut sections,
-        content,
-        body_start..content.len(),
-        level,
-        &heading,
-        &breadcrumb,
-    );
-    sections
-}
-
-fn reset_paragraph(para_start: &mut Option<usize>, para_text: &mut String) {
-    *para_start = None;
-    para_text.clear();
-}
-
-fn pop_shallower(stack: &mut Vec<(u8, String)>, level: u8) {
-    while stack.last().is_some_and(|&(l, _)| l >= level) {
-        stack.pop();
-    }
-}
-
-fn ancestor_titles(stack: &[(u8, String)]) -> Vec<String> {
-    stack[..stack.len() - 1]
-        .iter()
-        .map(|(_, title)| title.clone())
-        .collect()
-}
-
-/// Push a section. Bare headings (empty body) are kept in the index so a
-/// word that exists only on such a heading remains findable; ranking
-/// penalizes them via `has_body`.
-fn flush(
-    sections: &mut Vec<Section>,
-    content: &str,
-    range: Range<usize>,
-    level: u8,
-    heading: &str,
-    breadcrumb: &[String],
-) {
-    let has_body = !content[range.clone()].trim().is_empty();
-    // An empty preamble (file starting with a heading) holds nothing
-    // indexable; bare headings (heading without body) are kept.
-    if heading.is_empty() && !has_body {
-        return;
-    }
-    sections.push(Section {
-        range,
-        level,
-        heading: heading.to_string(),
-        breadcrumb: breadcrumb.to_vec(),
-        has_body,
-        page: String::new(),
-        page_stem: String::new(),
-    });
+    slicer.flush(content.len());
+    slicer.sections
 }
 
 #[cfg(test)]
@@ -498,6 +478,38 @@ x
         assert_eq!(parse_sections_with(content, 0).len(), 1);
         // Default behaviour is unchanged.
         assert_eq!(parse_sections(content).len(), 1);
+    }
+
+    #[test]
+    fn separator_under_a_list_item_quote_or_deep_heading_is_not_setext() {
+        for line in [
+            "- item",
+            "* item",
+            "1. item",
+            "2) item",
+            "> quote",
+            "#### Deep",
+        ] {
+            let content = format!("# P\n\n{line}\n---\n\ntext\n");
+            assert_eq!(headings(&content).len(), 1, "{line:?} became a heading");
+        }
+        // Lines that merely look like markers are still paragraphs.
+        for line in ["-dash", "1.5 release", "2024", "*emphasis* title"] {
+            let content = format!("# P\n\n{line}\n---\n\ntext\n");
+            assert_eq!(headings(&content)[1].1, line);
+        }
+    }
+
+    #[test]
+    fn setext_headings_obey_max_level() {
+        let content = "Top\n===\n\na\n\nSub\n---\n\nb\n";
+        assert_eq!(parse_sections_with(content, 1).len(), 1);
+        assert_eq!(parse_sections_with(content, 2).len(), 2);
+    }
+
+    #[test]
+    fn very_long_hash_run_is_body() {
+        assert_eq!(headings(&"#".repeat(300))[0].0, 0);
     }
 
     #[test]

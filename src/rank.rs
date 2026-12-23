@@ -184,8 +184,7 @@ pub fn rank_sections(
         return Err(SearchError::InvalidParam("top_k"));
     }
 
-    // Normalize keywords once: lowercase, optional accent folding, dedupe
-    // (query order preserved — it defines the exact phrase).
+    // Normalize the query words once: lowercase, optional accent folding.
     let normalize = |s: &str| {
         let lower = s.to_lowercase();
         if params.fold_diacritics {
@@ -194,19 +193,26 @@ pub fn rank_sections(
             lower
         }
     };
-    let mut keywords: Vec<String> = query
+    let words: Vec<String> = query
         .split_whitespace()
         .map(trim_query_punctuation)
         .map(normalize)
         .filter(|w| !w.is_empty())
         .collect();
-    let mut seen = HashSet::with_capacity(keywords.len());
-    keywords.retain(|kw| seen.insert(kw.clone()));
-    if keywords.is_empty() {
+    if words.is_empty() {
         return Err(SearchError::EmptyQuery);
     }
+    // The phrase and the file-stem comparison need the query as written:
+    // "step by step" is neither "step by" nor `step-by.md`.
+    let phrase = words.join(" ");
+    let query_stems = ["", "-", "_", ".", " "].map(|sep| words.join(sep));
+    let mut seen = HashSet::with_capacity(words.len());
+    let keywords: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|kw| seen.insert(*kw))
+        .collect();
     let k = keywords.len();
-    let phrase = keywords.join(" ");
 
     // One lowercase (and optional fold) pass per section, shared by the
     // document-frequency count and the scoring loop.
@@ -257,7 +263,7 @@ pub fn rank_sections(
         let mut identity = 0.0f64;
         let mut matched = 0usize;
         for ki in 0..k {
-            let kw = keywords[ki].as_str();
+            let kw = keywords[ki];
             let weight = weights[ki];
             let in_heading = head.contains(kw);
             let in_crumb = crumb.contains(kw);
@@ -290,9 +296,10 @@ pub fn rank_sections(
 
         // All query terms somewhere in the heading chain (page name included):
         // strong context signal.
-        if keywords.iter().all(|kw| {
-            head.contains(kw.as_str()) || crumb.contains(kw.as_str()) || page.contains(kw.as_str())
-        }) {
+        if keywords
+            .iter()
+            .all(|kw| head.contains(kw) || crumb.contains(kw) || page.contains(kw))
+        {
             score *= params.all_in_headings_mult;
         }
         // Exact phrase, built from normalized keywords so extra spaces or case
@@ -308,20 +315,17 @@ pub fn rank_sections(
         // even when its body is thin and other sections mention the terms
         // more often. H3+ signatures citing the terms do not qualify.
         if sections[si].level <= 2
-            && head.starts_with(keywords[0].as_str())
-            && keywords.iter().all(|kw| head.contains(kw.as_str()))
+            && head.starts_with(keywords[0])
+            && keywords.iter().all(|kw| head.contains(kw))
         {
             score += params.title_prefix_bonus * avg_weight;
         }
         // Page named exactly like the query (`allowoverride.md`,
         // `timeout-connect.md`), or else like one of its keywords
         // (`journalctl.md` for "journalctl since until").
-        let stem = sections[si].page_stem.as_str();
-        if !stem.is_empty() {
-            if ["", "-", "_", ".", " "]
-                .iter()
-                .any(|sep| keywords.join(sep) == stem)
-            {
+        if !sections[si].page_stem.is_empty() {
+            let stem = normalize(&sections[si].page_stem);
+            if query_stems.contains(&stem) {
                 identity += params.stem_query_bonus * avg_weight;
             } else {
                 for ki in 0..k {
@@ -477,6 +481,44 @@ mod tests {
         let sections = parse_sections(&corpus);
         let h = hits(&corpus, "PermitRootLogin", 1);
         assert_eq!(sections[h[0].section_idx].heading, "DESCRIPTION");
+    }
+
+    #[test]
+    fn repeated_query_word_stays_in_the_phrase_and_the_stem() {
+        // Same length and same keyword counts: only the full phrase differs.
+        let corpus = "# A\n\nstep by then step aa\n\n# B\n\na step by step guide\n";
+        assert_eq!(hits(corpus, "step by step", 2)[0].section_idx, 1);
+        let body = "# T\n\nstep by step\n";
+        let pages = [
+            ("a/step-by.md", body),
+            ("b/step-by-step.md", "# U\n\nstep by step\n"),
+        ];
+        assert_eq!(dir_hits(&pages, "step by step", 2)[0], "b/step-by-step");
+    }
+
+    #[test]
+    fn page_stem_is_folded_like_the_query() {
+        let mut text = String::new();
+        let mut sections = Vec::new();
+        for (rel, md) in [
+            ("a.md", "# A\n\nun résumé\n"),
+            ("résumé.md", "# B\n\nun résumé\n"),
+        ] {
+            let start = text.len();
+            for mut s in parse_sections(md) {
+                s.range = s.range.start + start..s.range.end + start;
+                s.page = format!("page {}", sections.len());
+                s.page_stem = crate::corpus::bare_stem(rel);
+                sections.push(s);
+            }
+            text.push_str(md);
+        }
+        let params = RankingParams {
+            fold_diacritics: true,
+            ..RankingParams::default()
+        };
+        let h = rank_sections(&text, &sections, "resume", 2, &params).unwrap();
+        assert_eq!(h[0].section_idx, 1);
     }
 
     #[test]
