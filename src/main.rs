@@ -3,12 +3,14 @@
 //! Exit codes follow grep conventions: 0 = results returned, 1 = no result,
 //! 2 = error (details on stderr).
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
 
 use md_doc_search::parse::DEFAULT_MAX_LEVEL;
+use md_doc_search::render::budget_chars;
 use md_doc_search::{RankingParams, SearchError, render_hits, search_markdown};
 
 const DEFAULT_MAX_TOKENS: usize = 8_000;
@@ -65,6 +67,11 @@ fn main() -> ExitCode {
         ..RankingParams::default()
     };
 
+    // Checked before searching: an invalid budget is an error (exit 2) even when
+    // the query matches nothing.
+    if let Err(e) = budget_chars(max_tokens) {
+        return fail(&e);
+    }
     let outcome = match search_markdown(&cli.corpus, &cli.query, top_k, &params) {
         Ok(outcome) => outcome,
         Err(e) => return fail(&e),
@@ -74,11 +81,27 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     match render_hits(&outcome, &cli.query, max_tokens) {
-        Ok(text) => {
-            print!("{text}");
-            ExitCode::SUCCESS
-        }
+        Ok(text) => match write_stdout(&text) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: cannot write the results: {e}");
+                ExitCode::from(2)
+            }
+        },
         Err(e) => fail(&e),
+    }
+}
+
+/// Write `text` to stdout. A reader that stops early (`| head`) is not an
+/// error, whereas `print!` would panic.
+fn write_stdout(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
     }
 }
 

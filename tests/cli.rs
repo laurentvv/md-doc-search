@@ -1,7 +1,7 @@
 //! End-to-end CLI contract: output format, exit codes, argument handling.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn run(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_md-doc-search"))
@@ -63,6 +63,35 @@ fn zero_max_tokens_is_rejected() {
     let (code, _stdout, stderr) = run(&[&demo(), "boolean", "--max-tokens", "0"]);
     assert_eq!(code, 2);
     assert!(stderr.contains("max_tokens"));
+}
+
+#[test]
+fn invalid_budget_is_an_error_even_without_a_match() {
+    let (code, _stdout, stderr) = run(&[&demo(), "zzqqxxyy", "--max-tokens", "0"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("max_tokens"));
+}
+
+#[test]
+fn exit_zero_always_shows_a_section() {
+    let (code, stdout, _stderr) = run(&[&demo(), "boolean modifier", "--max-tokens", "1"]);
+    assert_eq!(code, 0);
+    assert_eq!(stdout.matches("--- DÉBUT DE SECTION").count(), 1);
+    assert!(stdout.contains("tronquée"));
+}
+
+#[test]
+fn reader_closing_the_pipe_early_is_not_an_error() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_md-doc-search"))
+        .args([&demo(), "boolean modifier"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take()); // the reader is gone before anything is written
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
 
 #[test]

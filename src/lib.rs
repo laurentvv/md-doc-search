@@ -1,7 +1,7 @@
 //! md-doc-search library: offline full-text search over Markdown corpora,
 //! tuned for grounding AI coding agents on exact documentation.
 //!
-//! The pipeline has three stages:
+//! The pipeline has four stages:
 //!
 //! - [`corpus`] loads a Markdown file, or every `.md` page under a directory
 //!   (front matter stripped, canonical `url:` kept);
@@ -12,7 +12,7 @@
 //!   bonuses, coverage) and returns the top-k [`Hit`]s;
 //! - [`render`] lays the winning sections out under a character budget.
 //!
-//! [`search_markdown`] chains the three; errors come back as
+//! [`search_markdown`] chains the first three; errors come back as
 //! [`SearchError`] values instead of being embedded in the output.
 
 #![forbid(unsafe_code)]
@@ -50,7 +50,7 @@ pub enum SearchError {
 impl fmt::Display for SearchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SearchError::Io(e) => write!(f, "cannot read corpus file: {e}"),
+            SearchError::Io(e) => write!(f, "cannot read corpus: {e}"),
             SearchError::NoMarkdown(dir) => write!(f, "no .md file found under {dir}"),
             SearchError::EmptyQuery => write!(f, "query contains no keyword"),
             SearchError::InvalidParam(what) => write!(f, "{what} must be at least 1"),

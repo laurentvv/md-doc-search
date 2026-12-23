@@ -295,6 +295,8 @@ def normalize(name: str, lines, report):
 
 # ------------------------------------------------------------------ fetching
 
+# Above this share of failed pages, a fetch must not replace the corpus on disk.
+MAX_FAILED_RATIO = 0.02
 LINK_RE = re.compile(r"\((/docs[^)]*\.md)\)")
 FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.DOTALL)
 
@@ -314,10 +316,25 @@ def http_get(url: str, tries: int = 3) -> bytes:
 
 
 def http_download(url: str, dest: Path):
-    """Stream a large file to disk (the Blender EPUB zip is ~500 MB)."""
+    """Stream a large file to disk (the Blender EPUB zip is ~500 MB). It only
+    takes its final name once complete: an interrupted download never replaces
+    a good package, and leaves nothing behind."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as f:
-        shutil.copyfileobj(resp, f)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
+            shutil.copyfileobj(resp, f)
+            expected = (resp.headers.get("Content-Length") or "").strip()
+        size = part.stat().st_size
+        if not expected.isdecimal():
+            print("WARNING: the server gave no usable Content-Length, "
+                  f"completeness of the {size} bytes not checked", file=sys.stderr)
+        elif size != int(expected):
+            sys.exit(f"abort: truncated download, {size} of {expected} bytes")
+        part.replace(dest)
+    except BaseException:  # Ctrl-C and sys.exit included
+        part.unlink(missing_ok=True)
+        raise
     print(f"downloaded {dest.stat().st_size / 1e6:.0f} MB -> {dest}")
 
 
@@ -368,6 +385,8 @@ def fetch_roblox(index_path: str, out_md: Path):
                 pages[url] = result
     if failures:
         print(f"  WARNING: {len(failures)} page(s) failed, e.g. {failures[0]}", file=sys.stderr)
+        if len(failures) > len(links) * MAX_FAILED_RATIO:
+            sys.exit("abort: too many failed pages; existing corpus left untouched")
 
     parts = []
     for path in links:  # document order from the index
@@ -468,20 +487,25 @@ def main():
                                   "it so version snapshots never collide")
     ap.add_argument("--input", type=Path, help="normalize-only: source file "
                                                "(default: the repo's copy)")
-    ap.add_argument("--dry-run", action="store_true", help="stats only, write nothing")
+    ap.add_argument("--dry-run", action="store_true", help="stats on the corpus already on disk: "
+                                                           "no download, nothing written")
     args = ap.parse_args()
 
     stamp = datetime.date.today().isoformat()
+    if args.input and args.corpus == "blender" and not args.dry_run:
+        ap.error("--input: blender has no normalization step (use --epub)")
     if args.input:  # normalize an existing file, no fetching
         raw = args.input
     elif args.corpus == "roblox-docs":
         raw = DOCS / "roblox" / "roblox_docs.md"
-        fetch_roblox("docs/llms.txt", raw)
+        if not args.dry_run:
+            fetch_roblox("docs/llms.txt", raw)
     elif args.corpus == "roblox-engine":
         raw = DOCS / "roblox" / "roblox_engine_api.md"
-        fetch_roblox("docs/reference/engine/llms.txt", raw)
+        if not args.dry_run:
+            fetch_roblox("docs/reference/engine/llms.txt", raw)
     elif args.corpus == "blender":
-        if not args.epub:
+        if not args.epub and not args.dry_run:
             sys.exit("blender requires --epub <url-or-path>")
         raw = DOCS / "blender" / (args.out or "Blender52LTSManual.md")
         if args.out:  # versioned package + media dir, e.g. Blender53Manual.md
@@ -491,7 +515,8 @@ def main():
         else:
             media_name = None  # legacy 5.2 layout: blender_manual_epub.zip, media/
         pkg_name = Path(args.out).stem + ".zip" if args.out else None
-        fetch_blender(args.epub, raw, pkg_name=pkg_name, media_name=media_name)
+        if not args.dry_run:
+            fetch_blender(args.epub, raw, pkg_name=pkg_name, media_name=media_name)
     else:  # godot: normalize-only the newest versioned corpus on disk
         candidates = [p for p in (DOCS / "godot").glob("godot_docs_stable_*.md")
                       if re.fullmatch(r"godot_docs_stable_\d+", p.stem)]
@@ -499,11 +524,11 @@ def main():
             sys.exit("no godot_docs_stable_<NN>.md corpus in docs/godot — crawl it first")
         raw = max(candidates, key=lambda p: int(p.stem.rsplit("_", 1)[1]))
 
-    if args.corpus != "blender" and not args.dry_run:
+    if not raw.exists():
+        sys.exit(f"abort: corpus not found: {raw}")
+    if args.corpus != "blender" or args.dry_run:
         clean = raw.with_name(raw.stem + "_clean.md")
         process(args.corpus, raw, clean, args.dry_run)
-    elif args.dry_run:
-        process(args.corpus, raw, raw.with_name(raw.stem + "_clean.md"), True)
     if not args.dry_run:  # dry-run promises to write nothing at all
         (raw.parent / "BUILT_AT.txt").write_text(
             f"{args.corpus}: raw fetched/normalized {stamp}\n", encoding="utf-8")
