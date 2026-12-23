@@ -360,13 +360,16 @@ def strip_godot_scaffolding(lines):
 
 def close_signature(text: str) -> str:
     """Drop what the crawler repeats after the parameters on @GlobalScope:
-    "f(a: int, b: int), b: int) vararg" -> "f(a: int, b: int) vararg"."""
+    "f(a: int, b: int), b: int) vararg" -> "f(a: int, b: int) vararg". Any other
+    text after the parameters is kept as it is."""
     if text.count(")") <= text.count("("):
         return text
     depth = 0
     for i, ch in enumerate(text):
         depth += (ch == "(") - (ch == ")")
         if ch == ")" and depth == 0:
+            if not text.startswith((",", ")"), i + 1):
+                return text
             return text[:i + 1] + text[text.rindex(")") + 1:]
     return text
 

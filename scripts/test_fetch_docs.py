@@ -104,6 +104,7 @@ class GodotSignatures(unittest.TestCase):
              f"[🔗]({BASE}classes/class_%40globalscope.html#abs)", "Variant abs(x: Variant)"),
             ("int **clampi**(v: int, lo: int = f(1)), lo: int = f(1)) vararg 🔗",
              "int clampi(v: int, lo: int = f(1)) vararg"),
+            ("int **f**(a: int) const, a: int) 🔗", "int f(a: int) const, a: int)"),
         ):
             self.assertEqual(self.promote(line + "\n"), (f"### {heading}\n", 1))
 
