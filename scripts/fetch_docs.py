@@ -533,7 +533,10 @@ def open_godot_epub(path: Path, raw: Path) -> GodotEpub:
     """Open the offline ePub, refusing one of another version than `raw`."""
     if not path.exists():
         sys.exit(f"abort: EPUB not found: {path}")
-    epub = GodotEpub(path)
+    try:
+        epub = GodotEpub(path)
+    except (zipfile.BadZipFile, OSError) as e:
+        sys.exit(f"abort: not a readable EPUB: {path} ({e})")
     wanted = re.fullmatch(r"godot_docs_stable_(\d+)", raw.stem)
     if wanted and epub.version().replace(".", "") != wanted.group(1):
         sys.exit(f"abort: the EPUB documents version {epub.version() or 'unknown'}, "
