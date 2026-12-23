@@ -80,6 +80,45 @@ class ChallengePages(unittest.TestCase):
         self.assertEqual(clean, "previous")
 
 
+class GodotSignatures(unittest.TestCase):
+    def promote(self, body, name="classes/class_timer"):
+        head = f"> Source: {BASE}{name}.html\n"
+        lines, count = fetch_docs.promote_godot_signatures((head + body).splitlines(True))
+        return "".join(lines)[len(head):], count
+
+    def test_callables_become_headings(self):
+        for line, heading in (
+            ("bool **is_stopped**() const 🔗", "bool is_stopped() const"),
+            ("**@export**() 🔗", "@export()"),
+            ("AABB **operator ***(right: Transform3D) 🔗", "AABB operator *(right: Transform3D)"),
+            ("float **operator ****(right: float) 🔗", "float operator **(right: float)"),
+            ("Array[int] **ids**(a: int = max(1, 2)) 🔗", "Array[int] ids(a: int = max(1, 2))"),
+            (f"[Variant]({BASE}classes/class_variant.html#x) **abs**(x: Variant)) "
+             f"[🔗]({BASE}classes/class_%40globalscope.html#abs)", "Variant abs(x: Variant)"),
+            ("int **clampi**(v: int, lo: int = f(1)), lo: int = f(1)) vararg 🔗",
+             "int clampi(v: int, lo: int = f(1)) vararg"),
+        ):
+            self.assertEqual(self.promote(line + "\n"), (f"### {heading}\n", 1))
+
+    def test_other_lines_are_kept(self):
+        body = ("bool **paused** = `false` 🔗\n * void **set_paused**(value: bool)\n"
+                "**Note:** see **start**(time) for more\n```\nint **x**() 🔗\n```\n")
+        self.assertEqual(self.promote(body), (body, 0))
+        line = "vec4 **texture**(sampler2D s) 🔗\n"
+        self.assertEqual(self.promote(line, "tutorials/shader_functions"), (line, 0))
+
+    def test_constructor_overloads_without_permalink(self):
+        text, count = self.promote("## Constructor Descriptions\nAABB **AABB**(a: int) 🔗\n"
+                                   "One.\nAABB **AABB**(b: int)\n## Method Descriptions\n"
+                                   "void **f**()\n")
+        self.assertEqual(count, 2)
+        self.assertIn("One.\n### AABB AABB(b: int)\n", text)
+
+    def test_heading_anchors_are_stripped(self):
+        self.assertEqual(self.promote(f'## Constants[]({BASE}c.html#c "Link to this heading")\n')[0],
+                         "## Constants\n")
+
+
 class EpubMarkdown(unittest.TestCase):
     def convert(self, body):
         return html_to_markdown(f"<html><head><title>x</title></head><body>{body}</body></html>")
